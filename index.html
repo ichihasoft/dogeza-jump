@@ -15,11 +15,16 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #111; }
   canvas { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #mode { position: fixed; left: 0; right: 0; display: flex; gap: .6em; justify-content: center; pointer-events: none; }
+  #mode[hidden] { display: none; }
+  #mode button { pointer-events: auto; font-family: "Hiragino Maru Gothic ProN","BIZ UDPGothic","Yu Gothic UI","Meiryo",sans-serif; font-weight: 900; font-size: 1em; padding: .6em .9em; border: .15em solid #fff; border-radius: .6em; background: #b3122a; color: #fff; cursor: pointer; }
+  #mode #two { background: #1f7d49; }
+  #mode button:focus-visible { outline: 3px solid #ffde3b; outline-offset: 2px; }
   #press { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 14px; box-sizing: border-box; overflow: auto; background: rgba(10,12,30,.86); font-family: "Hiragino Maru Gothic ProN","BIZ UDPGothic","Yu Gothic UI","Meiryo",sans-serif; color: #fff; }
   #press[hidden] { display: none; }
   #press::before, #press::after { content: ""; margin: auto; }
   #card { max-width: 100%; flex-shrink: 0; width: min(94vw, 960px, max(260px, calc((100vh - 240px) * 16 / 9))); aspect-ratio: 16 / 9; border-radius: 8px; border: 3px solid #fff; box-sizing: border-box; background: #fff; }
-  #facts { margin: 0; font-weight: 900; font-size: 16px; text-align: center; }
+  #facts { white-space: pre-line; margin: 0; font-weight: 900; font-size: 16px; text-align: center; }
   .row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
   #press button { font-family: inherit; font-weight: 900; font-size: 16px; line-height: 1; padding: 14px 18px; border: 0; border-radius: 10px; cursor: pointer; background: #e8e8ee; color: #222; }
   #press button:focus-visible { outline: 3px solid #ffde3b; outline-offset: 2px; }
@@ -31,6 +36,10 @@
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="mode">
+  <button id="one">1人で謝罪</button>
+  <button id="two">2人で謝罪</button>
+</div>
 <div id="press" hidden>
   <img id="card" alt="謝罪会見の画像">
   <p id="facts"></p>
@@ -55,18 +64,23 @@ const DRIFT = 90;           // 離しているときの回転速度(度/s)
 const SPIN = 760;           // 長押し中の回転速度(度/s)
 const PERFECT = 10, GOOD = 28, SAFE = 52; // 着地角度の許容誤差(度)
 const GAME_URL = 'https://ichihasoft.github.io/dogeza-jump/'; // 共有文に入れるURL
-const MAX_MISS = 3;         // 始末書がこの枚数でクビ
+const MAX_MISS = 3, MAX_MISS_TWO = 4; // 始末書がこの枚数でクビ(1人用, 2人用)
 
 // peak: 怒り100%で跳べる高さ(px) / rage: 怒りが溜まる速さ
 const STAGES = [
   { crime: '5分遅刻した',               boss: '今、何時だと思ってる？',       peak: 420,  rage: 0.42 },
   { crime: '会議で寝て寝言で反論した',   boss: '「異議あり」じゃないんだよ',   peak: 640,  rage: 0.48 },
+  { crime: '取引先の社名を10年間違えた', boss: '先方も一緒に謝るそうだ。なぜだ',  peak: 850,  rage: 0.50, type: 'partner' },
   { crime: '社長のプリンを食べた',       boss: '名前、書いてあったよね？',     peak: 950,  rage: 0.55 },
   { crime: '本番データを全部消した',     boss: 'バックアップは？ ねえ？',      peak: 1350, rage: 0.62 },
+  { crime: '契約書を鍋敷きに使った',     boss: '先方の分まで焦げてるんだよ',    peak: 1600, rage: 0.62, type: 'partner' },
   { crime: '会社を間違えて売却した',     boss: '私たち、今どこの社員？',       peak: 1850, rage: 0.70 },
   { crime: '地球を取引先に譲渡した',     boss: '地球は、備品じゃない！！',     peak: 2560, rage: 0.78 },
+  { crime: '上司に土下座勝負を挑んだ',   boss: 'もういい。私が跳ぶ。',          peak: 1500, rage: 0.66, type: 'boss' },
 ];
 
+const BOSS_HP = 100;
+const SERMONS = ['普通はさあ', '常識だよね？', '何回目？', '私の若い頃は', 'で、結論は？', 'やる気ある？', '報連相！', '君のためだよ'];
 // 高度ごとに見えるもの(v: 見た目の高さpx)
 const THINGS = [
   { v: 330,  x: -130, e: '🐦', t: '見てはいけないものを見た鳥' },
@@ -89,18 +103,23 @@ function resize() {
   cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
   const s = Math.min(innerHeight / 720, innerWidth / 420);
   W = innerWidth / s; H = innerHeight / s; scale = s * dpr;
+  const m = document.getElementById('mode').style;
+  m.bottom = 62 * s + 'px'; m.fontSize = 20 * s + 'px';
 }
 addEventListener('resize', resize); resize();
 
 // 保存が使えない環境でも遊べるようにする
-function loadBest() { try { return Number(localStorage.getItem('dogeza-best')) || 0; } catch { return 0; } }
-function saveBest(n) { try { localStorage.setItem('dogeza-best', n); } catch {} }
+function bestKey(two) { return two ? 'dogeza-best-2p' : 'dogeza-best'; }
+function loadBest(two) { try { return Number(localStorage.getItem(bestKey(two))) || 0; } catch { return 0; } }
+function saveBest(two, n) { try { localStorage.setItem(bestKey(two), n); } catch {} }
 
 const G = {
   state: 'title', time: 0, since: 0, hold: false,
-  stage: 0, miss: 0, score: 0, best: loadBest(), newBest: false,
+  stage: 0, miss: 0, score: 0, best: loadBest(false), best2: loadBest(true), newBest: false,
   rage: 0, wobble: 1, v: 0, vy: 0, peak: 0, angle: 0, spin: 0, flight: 1,
   result: null, shake: 0, parts: [], maxAlt: 0, mute: false,
+  two: false, hold2: false, pts: [0, 0], // 2人プレイ用(0:自分 1:取引先)
+  bossHp: BOSS_HP, partner: null, shots: [], words: 0,
 };
 
 // ===== 音 =====
@@ -136,10 +155,13 @@ function toggleMute() {
 }
 
 // ===== 進行 =====
-function go(s) { G.state = s; G.since = 0; if (s !== 'over' && s !== 'clear') pressEl.hidden = true; }
-function newGame() { G.stage = 0; G.miss = 0; G.score = 0; G.maxAlt = 0; G.newBest = false; prepare(); }
+function go(s) { G.state = s; G.since = 0; if (s !== 'over' && s !== 'clear') pressEl.hidden = true; $('mode').hidden = s !== 'title'; }
+function newGame() { G.stage = 0; G.miss = 0; G.score = 0; G.maxAlt = 0; G.newBest = false; G.bossHp = BOSS_HP; G.pts = [0, 0]; prepare(); }
+function start(two) { audio(); G.two = two; newGame(); }
+function maxMiss() { return G.two ? MAX_MISS_TWO : MAX_MISS; }
+function type() { return STAGES[G.stage].type || 'normal'; }
 function prepare() {
-  Object.assign(G, { rage: 0, wobble: 1, v: 0, vy: 0, peak: 0, angle: 0, spin: 0, result: null });
+  Object.assign(G, { rage: 0, wobble: 1, v: 0, vy: 0, peak: 0, angle: 0, spin: 0, result: null, partner: null, shots: [] });
   go('intro');
 }
 function metres(v) { return 3 * (Math.pow(10, v / 300) - 1); }
@@ -151,26 +173,31 @@ function altText(v) {
   return (km / 10000).toFixed(1) + '万 km';
 }
 
-function press() {
+// who … 0:自分 1:取引先(2人プレイのみ)。押したことになったら true
+function press(who = 0) {
   audio();
-  if (G.hold) return;
-  G.hold = true;
-  if (G.state === 'title') newGame();
+  const key = who ? 'hold2' : 'hold';
+  if (G[key]) return false;
+  G[key] = true;
+  if (G.state === 'title') start(false);
   else if (G.state === 'intro') { if (G.since > 0.25) { go('charge'); startHum(); } }
   else if (G.state === 'result' && G.since > 0.9) {
-    if (G.miss >= MAX_MISS) finish('over');
-    else if (G.result.ok && G.stage === STAGES.length - 1) finish('clear');
-    else { if (G.result.ok) G.stage++; prepare(); }
+    if (G.miss >= maxMiss()) finish('over');
+    else if (G.result.ok && !G.result.again && G.stage === STAGES.length - 1) finish('clear');
+    else { if (G.result.ok && !G.result.again) G.stage++; prepare(); }
   }
   else if ((G.state === 'over' || G.state === 'clear') && G.since > 0.9) go('title');
+  return true;
 }
-function release() {
-  if (!G.hold) return;
-  G.hold = false;
+function release(who = 0) {
+  const key = who ? 'hold2' : 'hold';
+  if (!G[key]) return;
+  G[key] = false;
   if (G.state === 'charge') jump();
 }
 function finish(s) {
-  if (G.score > G.best) { G.best = G.score; G.newBest = true; saveBest(G.best); }
+  const slot = G.two ? 'best2' : 'best';
+  if (G.score > G[slot]) { G[slot] = G.score; G.newBest = true; saveBest(G.two, G.score); }
   go(s);
   if (s === 'clear') [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.25, 'square', 0.07, i * 0.14));
   else tone(300, 60, 1, 'sawtooth');
@@ -183,9 +210,37 @@ function jump() {
   G.vy = Math.sqrt(2 * GRAVITY * G.peak);
   G.flight = 2 * G.vy / GRAVITY;
   G.spin = DRIFT; G.shake = 6 + G.rage * 10;
+  if (G.two) G.hold = G.hold2 = false; // 片方が離せば2人とも跳ぶ。空中では押し直してもらう
+  if (G.two || type() === 'partner') G.partner = { plan: G.two ? [] : makePlan(G.flight), hold: false, angle: 0, spin: DRIFT, both: 0, either: 0 };
+  if (type() === 'boss') G.shots = makeShots(G.flight);
   burst(18, '#ddd'); tone(180, 900, 0.35);
   say('もうし', 1.4, 1.6);
   go('air');
+}
+// 取引先の回り方。真似すればきれいに着地できるよう、最後の長押し時間を逆算する
+function makePlan(T) {
+  if (T < 1.2) return [];
+  const plan = [[T * 0.22, 0.35]];
+  if (T > 2.6) plan.push([T * 0.55, 0.35]);
+  const last = plan[plan.length - 1];
+  let best = 999, len = 0.35;
+  for (let d = 0.3; d <= 0.95; d += 0.01) {
+    last[1] = d;
+    let a = 0, sp = DRIFT;
+    for (let t = 0; t < T; t += 1 / 120) { sp = nextSpin(sp, inPlan(plan, t), 1 / 120); a += sp / 120; }
+    const off = Math.abs(a - Math.round(a / 360) * 360);
+    if (off < best) { best = off; len = d; }
+  }
+  last[1] = len;
+  return plan;
+}
+function inPlan(plan, t) { return plan.some(([a, d]) => t >= a && t < a + d); }
+function nextSpin(spin, hold, dt) { return spin + ((hold ? SPIN : DRIFT) - spin) * Math.min(1, dt * (hold ? 9 : 14)); }
+// 説教が主人公に届く時刻
+function makeShots(T) {
+  const shots = [];
+  for (let t = Math.max(0.65, T * 0.22); t < T - 0.75; t += G.two ? 0.5 : 0.66) shots.push({ t, target: G.two ? shots.length % 2 : 0, word: SERMONS[G.words++ % SERMONS.length], state: 'fly' });
+  return shots;
 }
 function fail(title, note, kind) {
   G.miss++;
@@ -198,25 +253,99 @@ function land() {
   const rot = Math.round(G.angle / 360);
   const diff = Math.abs(G.angle - rot * 360);
   G.maxAlt = Math.max(G.maxAlt, G.peak);
+  if (G.two) return landTwo();
   if (diff > SAFE) { fail('刺さった', '誠意以前に、姿勢の問題です', 'stuck'); say('ぐえっ', 0.5); return; }
   if (rot < 1) { fail('ただの土下座', '1回転もしない謝罪は受け取れない', 'plain'); say('やりなおし', 0.3); return; }
   const grade = diff <= PERFECT ? 0 : diff <= GOOD ? 1 : 2;
-  const h = Math.round(G.peak * 2), r = rot * 300, a = Math.round(1000 * (1 - diff / SAFE));
-  const mult = [1.5, 1, 0.7][grade] * (1 + G.rage);
-  const total = Math.round((h + r + a) * mult);
-  G.score += total;
-  G.result = {
-    ok: true, rot, diff, h, r, a, mult, total, grade,
-    title: ['完全謝罪', '誠意あり', 'ギリ許す'][grade],
-    note: ['上司「……私が悪かった」', '上司「まあ、顔を上げなさい」', '上司「額、ズレてるよ」'][grade],
-  };
+  if (type() === 'boss') landBoss(rot, diff, grade);
+  else {
+    const h = Math.round(G.peak * 2), r = rot * 300, a = Math.round(1000 * (1 - diff / SAFE));
+    const P = G.partner, sync = P && P.either > 0 ? P.both / P.either : 0;
+    const mult = [1.5, 1, 0.7][grade] * (1 + G.rage) * (1 + sync * 0.6);
+    const total = Math.round((h + r + a) * mult);
+    G.score += total;
+    G.result = {
+      ok: true, rot, diff, total, grade, sync,
+      rows: [['最高到達点  ' + altText(G.peak), '+' + h], [`回転  ${rot}回`, '+' + r], [`姿勢のズレ  ${diff.toFixed(1)}°`, '+' + a]],
+      bonus: [`怒り ${Math.round(G.rage * 100)}%` + (P ? ` / シンクロ ${Math.round(sync * 100)}%` : ' で跳んだ'), '×' + mult.toFixed(2)],
+      title: ['完全謝罪', '誠意あり', 'ギリ許す'][grade],
+      note: ['上司「……私が悪かった」', '上司「まあ、顔を上げなさい」', '上司「額、ズレてるよ」'][grade],
+    };
+    if (P) {
+      if (sync >= 0.65) G.result.title = 'シンクロ謝罪';
+      G.result.note = sync >= 0.65 ? '取引先「御社とは末永く謝りたい」' : sync >= 0.35 ? '取引先「次は合わせましょう」' : '取引先「……お一人でどうぞ」';
+    }
+  }
   say('申し訳ございませんでした', 1.1, 1.5);
+  forgive(grade);
   if (grade === 0) [784, 988, 1319].forEach((f, i) => tone(f, f, 0.2, 'square', 0.06, 0.15 + i * 0.1));
   go('result');
 }
-function burst(n, color) {
+// 2人プレイの着地。片方でも失敗したら連帯責任
+const NAMES = ['自分', '取引先'];
+function judge(angle) {
+  const rot = Math.round(angle / 360), diff = Math.abs(angle - rot * 360);
+  return { rot, diff, kind: diff > SAFE ? 'stuck' : rot < 1 ? 'plain' : 'ok', grade: diff <= PERFECT ? 0 : diff <= GOOD ? 1 : 2 };
+}
+function landTwo() {
+  const P = G.partner, js = [judge(G.angle), judge(P.angle)], bad = js.findIndex(j => j.kind !== 'ok');
+  if (bad >= 0) {
+    const both = js.every(j => j.kind !== 'ok');
+    fail(both ? '2人とも失敗' : NAMES[bad] + (js[bad].kind === 'stuck' ? 'が刺さった' : 'が回ってない'), both ? 'ある意味、息は合っている' : '片方の失敗は、連帯責任です', js[0].kind);
+    G.result.kind2 = js[1].kind;
+    say('ぐえっ', 0.5);
+    return;
+  }
+  const worst = Math.max(js[0].grade, js[1].grade);
+  if (type() === 'boss') {
+    const dmg = js.map(j => [34, 25, 15][j.grade]);
+    dmg.forEach((d, i) => { G.pts[i] += (d + 9 * G.shots.filter(x => x.target === i && x.state === 'back').length) * 150; });
+    landBoss(js[0].rot, Math.max(js[0].diff, js[1].diff), worst, (dmg[0] + dmg[1]) / 2);
+  } else {
+    const sync = P.either > 0 ? P.both / P.either : 0;
+    const mult = (1 + G.rage) * (1 + sync * 0.6);
+    const got = js.map(j => Math.round((G.peak * 2 + j.rot * 300 + 1000 * (1 - j.diff / SAFE)) * [1.5, 1, 0.7][j.grade] * mult));
+    got.forEach((n, i) => { G.pts[i] += n; });
+    const total = Math.round((got[0] + got[1]) / 2);
+    G.score += total;
+    G.result = {
+      ok: true, total, grade: worst, sync,
+      rows: [['最高到達点', altText(G.peak)], ...js.map((j, i) => [`${NAMES[i]}  ${j.rot}回転 / ズレ${j.diff.toFixed(1)}°`, '+' + got[i]])],
+      bonus: [`怒り ${Math.round(G.rage * 100)}% / シンクロ ${Math.round(sync * 100)}%`, '×' + mult.toFixed(2)],
+      title: sync >= 0.65 ? 'シンクロ謝罪' : ['完全謝罪', '誠意あり', 'ギリ許す'][worst],
+      note: got[0] === got[1] ? '誠意は互角' : `今回は${NAMES[got[0] > got[1] ? 0 : 1]}のほうが謝っていた`,
+    };
+  }
+  say('申し訳ございませんでした', 1.1, 1.5);
+  forgive(worst);
+  if (worst === 0) [784, 988, 1319].forEach((f, i) => tone(f, f, 0.2, 'square', 0.06, 0.15 + i * 0.1));
+  go('result');
+}
+function landBoss(rot, diff, grade, dmg = [34, 25, 15][grade]) {
+  const back = G.shots.filter(x => x.state === 'back').length;
+  const hit = Math.round(dmg * (0.5 + G.rage * 0.6));
+  const before = G.bossHp;
+  G.bossHp = Math.max(0, G.bossHp - hit);
+  const win = G.bossHp === 0;
+  // 長引かせても得をしないよう、削ったメンツの分だけ点にする
+  const total = (Math.min(before, hit) + back * 9) * 150 + (win ? 5000 : 0);
+  G.score += total;
+  G.result = {
+    ok: true, again: !win, rot, diff, total, grade, back,
+    rows: [['はね返した説教', `${back} / ${G.shots.length}`], [`着地のズレ  ${diff.toFixed(1)}°`, `メンツ -${hit}`], ['上司のメンツ', `残り ${G.bossHp}`]],
+    bonus: win ? ['上司を土下座させた', '+5000'] : ['もう一度跳んで、メンツを削れ', ''],
+    title: win ? '上司も土下座' : ['会心の土下座', '効いている', 'かすった'][grade],
+    note: win ? '上司「……申し訳、ございませんでした」' : '上司「まだだ。まだメンツは残っている」',
+  };
+}
+// 完全謝罪なら始末書を1枚取り消す(2人プレイは2人とも完璧なとき。ボス戦は対象外)
+function forgive(grade) {
+  if (grade !== 0 || type() === 'boss' || G.miss === 0) return;
+  G.miss--; G.result.forgiven = true;
+}
+function burst(n, color, y = 0, dx = 0) {
   for (let i = 0; i < n; i++) G.parts.push({
-    x: (Math.random() - 0.5) * 50, y: 0, vx: (Math.random() - 0.5) * 520,
+    x: dx + (Math.random() - 0.5) * 50, y, vx: (Math.random() - 0.5) * 520,
     vy: Math.random() * 380, life: 0.5 + Math.random() * 0.5, color, r: 3 + Math.random() * 6,
   });
 }
@@ -237,11 +366,32 @@ function update(dt) {
       fail('ばっかもーん！！', '謝る前に上司が爆発した', 'boom');
     }
   } else if (G.state === 'air') {
-    const target = G.hold ? SPIN : DRIFT;
-    G.spin += (target - G.spin) * Math.min(1, dt * (G.hold ? 9 : 14));
+    G.spin = nextSpin(G.spin, G.hold, dt);
+    if (G.partner) updatePartner(G.partner, dt);
+    updateShots();
     G.angle += G.spin * dt;
     G.vy -= GRAVITY * dt; G.v += G.vy * dt;
     if (G.v <= 0 && G.vy < 0) land();
+  }
+}
+
+function updatePartner(P, dt) {
+  P.hold = G.two ? G.hold2 : inPlan(P.plan, G.since);
+  P.spin = nextSpin(P.spin, P.hold, dt); P.angle += P.spin * dt;
+  if (P.hold && G.hold) P.both += dt;
+  if (P.hold || G.hold) P.either += dt;
+}
+function updateShots() {
+  for (const x of G.shots) {
+    if (x.state !== 'fly' || G.since < x.t) continue;
+    const who = x.target ? G.partner : G, dx = x.target ? 105 : 0;
+    if (who.hold) {
+      x.state = 'back'; G.bossHp = Math.max(1, G.bossHp - 9); // とどめは必ず着地で刺す
+      G.shake = 8; burst(12, '#ffde3b', G.v + 24, dx); tone(700, 1500, 0.15);
+    } else {
+      x.state = 'hit'; who.angle += 110;
+      G.shake = 16; burst(12, '#ff6a5c', G.v + 24, dx); tone(220, 70, 0.3, 'sawtooth', 0.12);
+    }
   }
 }
 
@@ -262,12 +412,16 @@ function limb(pts, color, w) {
   ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke();
 }
 function circle(x, y, r, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
-const SUIT = '#2c3e66', PANTS = '#22304f', SKIN = '#ffd3a8';
+const SKIN = '#ffd3a8', PANTS = '#22304f';
+const ME = { suit: '#2c3e66', pants: PANTS, arm: '#3a5085', tie: '#d33', hair: '#222' };
+const PARTNER = { suit: '#8a8f98', pants: '#5b616b', arm: '#a3a8b0', tie: '#2a9d5c', hair: '#8a5a2b' };
+const BOSS = { suit: '#6b5644', pants: '#443', arm: '#5a4738', tie: '#e8b820', hair: null };
 
-function head(x, y, tilt, mood) {
+function head(x, y, tilt, mood, hair = '#222') {
   ctx.save(); ctx.translate(x, y); ctx.rotate(tilt);
   circle(0, 0, 17, SKIN);
-  ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(0, -3, 18, Math.PI, Math.PI * 1.95); ctx.fill();
+  if (hair) { ctx.fillStyle = hair; ctx.beginPath(); ctx.arc(0, -3, 18, Math.PI, Math.PI * 1.95); ctx.fill(); }
+  else circle(-13, 2, 5, '#777');
   if (mood === 'cry') {
     limb([[3, 0], [8, 2]], '#222', 2.5); limb([[12, 2], [15, 0]], '#222', 2.5);
     circle(5, 7, 3, '#5bc0ff'); circle(13, 7, 3, '#5bc0ff');
@@ -276,27 +430,32 @@ function head(x, y, tilt, mood) {
   ctx.restore();
 }
 // 足元が y=0
-function drawStand(crouch) {
+function drawStand(crouch, L = ME) {
   const c = crouch * 26;
-  limb([[-6, -44 + c], [-10 + crouch * 16, -22 + c / 2], [-8, -3]], PANTS, 13);
-  limb([[6, -44 + c], [12 + crouch * 14, -22 + c / 2], [10, -3]], PANTS, 13);
-  limb([[0, -46 + c], [crouch * 10, -82 + c]], SUIT, 28);
-  limb([[crouch * 10 + 6, -88 + c], [crouch * 10 + 8, -66 + c]], '#d33', 5);
-  limb([[crouch * 6, -80 + c], [-14 - crouch * 14, -58 + c]], SUIT, 10);
-  head(4 + crouch * 14, -108 + c, crouch * 0.3, 'cry');
+  limb([[-6, -44 + c], [-10 + crouch * 16, -22 + c / 2], [-8, -3]], L.pants, 13);
+  limb([[6, -44 + c], [12 + crouch * 14, -22 + c / 2], [10, -3]], L.pants, 13);
+  limb([[0, -46 + c], [crouch * 10, -82 + c]], L.suit, 28);
+  limb([[crouch * 10 + 6, -88 + c], [crouch * 10 + 8, -66 + c]], L.tie, 5);
+  limb([[crouch * 6, -80 + c], [-14 - crouch * 14, -58 + c]], L.suit, 10);
+  head(4 + crouch * 14, -108 + c, crouch * 0.3, 'cry', L.hair);
 }
 // 体の中心が原点。底面は y=+24
-function drawDogeza() {
-  limb([[-6, 17], [-38, 17]], PANTS, 14); circle(-42, 18, 7, '#111');
-  limb([[-30, 6], [6, -2]], SUIT, 32);
-  limb([[10, 0], [22, 17], [46, 19]], SUIT, 11); circle(50, 19, 6, SKIN);
-  head(28, 6, 1.1, 'cry');
+function drawDogeza(L = ME) {
+  limb([[-6, 17], [-38, 17]], L.pants, 14); circle(-42, 18, 7, '#111');
+  limb([[-30, 6], [6, -2]], L.suit, 32);
+  limb([[10, 0], [22, 17], [46, 19]], L.suit, 11); circle(50, 19, 6, SKIN);
+  head(28, 6, 1.1, 'cry', L.hair);
 }
-function drawTuck() {
-  circle(0, 0, 27, SUIT);
-  limb([[-14, 16], [12, 20], [18, 4]], PANTS, 14);
-  limb([[-6, -8], [18, 8]], '#3a5085', 10); circle(20, 9, 6, SKIN);
-  head(14, -18, 0.6, 'cry');
+function drawTuck(L = ME) {
+  circle(0, 0, 27, L.suit);
+  limb([[-14, 16], [12, 20], [18, 4]], L.pants, 14);
+  limb([[-6, -8], [18, 8]], L.arm, 10); circle(20, 9, 6, SKIN);
+  head(14, -18, 0.6, 'cry', L.hair);
+}
+function drawStuck(L = ME) {
+  const k = Math.sin(G.time * 12) * 5;
+  limb([[-7, 0], [-9, -34], [-16 + k, -66]], L.pants, 14); limb([[7, 0], [9, -34], [16 + k, -64]], L.pants, 14);
+  circle(-17 + k, -72, 8, '#111'); circle(17 + k, -70, 8, '#111');
 }
 function drawBoss(x, y, rage, boom) {
   ctx.save();
@@ -337,7 +496,8 @@ function skyColor(v) {
 // ===== 画面 =====
 function draw() {
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  const groundY = H - 120, px = W * 0.5 - 75, bx = px + 165;
+  const groundY = H - 120, two = G.state !== 'title' && G.two, duo = two || (G.state !== 'title' && type() === 'partner'), duel = G.state !== 'title' && type() === 'boss';
+  const px = two ? W / 2 - 130 : duo ? W / 2 - 25 : W / 2 - 75, bx = duo ? W / 2 + 135 : px + 165, qx = two ? px + 105 : px - 105;
   const cam = Math.max(0, G.v - (groundY - H * 0.45));
   ctx.fillStyle = skyColor(cam); ctx.fillRect(0, 0, W, H);
 
@@ -379,16 +539,22 @@ function draw() {
 
   const res = G.state === 'result' || G.state === 'over' || G.state === 'clear' ? G.result : null;
   const crater = res && res.kind !== 'boom' ? Math.min(75, 22 + G.peak / 40) : 0;
-  if (crater) { ctx.fillStyle = '#6f695f'; ctx.beginPath(); ctx.ellipse(px, groundY + 5, crater + 25, 9 + crater / 9, 0, 0, 7); ctx.fill(); }
+  // 着地のくぼみと空中の影は、跳んだ人数分描く
+  for (const x of duo ? [px, qx] : [px]) {
+    if (crater) { ctx.fillStyle = '#6f695f'; ctx.beginPath(); ctx.ellipse(x, groundY + 5, crater + 25, 9 + crater / 9, 0, 0, 7); ctx.fill(); }
+    if (G.state === 'air') { ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.beginPath(); ctx.ellipse(x, groundY + 4, Math.max(10, 45 - G.v / 12), 5, 0, 0, 7); ctx.fill(); }
+  }
 
   // 上司
   const calm = res && res.ok ? 0 : G.rage;
-  drawBoss(bx, groundY, G.state === 'title' ? 0.7 : calm, res && res.kind === 'boom');
+  if (duel && G.state === 'air') drawBossAir(px, bx, groundY, qx);
+  else if (duel && res && res.ok && !res.again) { ctx.save(); ctx.translate(bx + 10, groundY - 30); ctx.scale(-1.25, 1.25); drawDogeza(BOSS); ctx.restore(); }
+  else drawBoss(bx, groundY, G.state === 'title' ? 0.7 : duel ? Math.max(0.4, calm) : calm, res && res.kind === 'boom');
+  if (duo) drawPartner(qx, groundY, res);
+  if (two && (G.state === 'intro' || G.state === 'charge')) text('自分', px, groundY - 146, 16, '#fff', 'center', '#223');
+  if (two && G.state === 'air') { text('自分', px, groundY - G.v - 88, 15, '#fff', 'center', '#2c3e66'); text('取引先', qx, groundY - G.v - 88, 15, '#fff', 'center', '#1f7d49'); }
 
   // 主人公
-  if (G.state === 'air') {
-    ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.beginPath(); ctx.ellipse(px, groundY + 4, Math.max(10, 45 - G.v / 12), 5, 0, 0, 7); ctx.fill();
-  }
   ctx.save();
   if (G.state === 'air') {
     ctx.translate(px, groundY - 24 - G.v);
@@ -403,9 +569,7 @@ function draw() {
   } else if (res && res.kind === 'stuck') {
     // 頭から刺さって足だけ見える
     ctx.translate(px, groundY + 4);
-    const k = Math.sin(G.time * 12) * 5;
-    limb([[-7, 0], [-9, -34], [-16 + k, -66]], PANTS, 14); limb([[7, 0], [9, -34], [16 + k, -64]], PANTS, 14);
-    circle(-17 + k, -72, 8, '#111'); circle(17 + k, -70, 8, '#111');
+    drawStuck();
   } else if (res) {
     ctx.translate(px, groundY - 24); ctx.rotate((G.angle - Math.round(G.angle / 360) * 360) * Math.PI / 180 * 0.5); drawDogeza();
   } else {
@@ -421,6 +585,40 @@ function draw() {
   hud(groundY);
 }
 
+function drawPartner(x, groundY, res) {
+  const P = G.partner;
+  ctx.save();
+  if (G.state === 'air') {
+    ctx.translate(x, groundY - 24 - G.v);
+    const soon = P.plan.some(([a]) => G.since > a - 0.45 && G.since < a);
+    if (soon) text('！', 0, -62, 44, '#ffde3b', 'center', '#b3122a');
+    if (P.hold) text('今！', 0, -62, 30, '#fff', 'center', '#2a9d5c');
+    ctx.rotate(P.angle * Math.PI / 180);
+    P.hold ? drawTuck(PARTNER) : drawDogeza(PARTNER);
+  } else if (res && res.kind2 === 'stuck') { ctx.translate(x, groundY + 4); drawStuck(PARTNER); }
+  else if (res && res.kind !== 'boom') { ctx.translate(x, groundY - 24); drawDogeza(PARTNER); }
+  else { ctx.translate(x, groundY); drawStand(G.state === 'charge' ? 0.4 + G.rage * 0.6 : 0, PARTNER); }
+  ctx.restore();
+  if (G.state === 'intro') text('取引先', x, groundY - 146, 16, '#fff', 'center', '#223');
+}
+function drawBossAir(px, bx, groundY, qx) {
+  const y = groundY - G.v + 40 + Math.sin(G.time * 5) * 10;
+  drawBoss(bx, y, 0.9, false);
+  for (const x of G.shots) {
+    const left = x.t - G.since;
+    let k; // 0:上司 1:主人公
+    if (x.state === 'fly') { if (left > 0.6) continue; k = 1 - left / 0.6; }
+    else if (x.state === 'back') { k = 1 + left / 0.3; if (k < 0) continue; }
+    else continue;
+    const tx = x.target ? qx : px, edge = !G.two ? '#b3122a' : x.target ? '#1f7d49' : '#2c56b0';
+    const sx = bx - 20 + (tx + 30 - bx + 20) * k, sy = groundY - G.v - 90 + 66 * k - (G.two && !x.target ? Math.sin(k * Math.PI) * 90 : 0);
+    ctx.save(); ctx.translate(sx, sy); ctx.scale(0.6 + k * 0.4, 0.6 + k * 0.4);
+    box(-62, -17, 124, 34, 12, x.state === 'back' ? '#ffde3b' : '#fff', edge, 4);
+    text(x.word, 0, 1, 16, edge, 'center', null, 112);
+    ctx.restore();
+  }
+}
+
 function hud(groundY) {
   const cx = W / 2, small = G.state === 'title';
   // 音のオンオフ(右下)
@@ -430,8 +628,8 @@ function hud(groundY) {
     text('土下座', cx, H * 0.27, 88, '#ffde3b', 'center', '#b3122a');
     text('長押しで溜める → 離して跳ぶ', cx, H * 0.38, 20, '#fff', 'center', '#223');
     text('空中で長押しして回る → 離して着地', cx, H * 0.42, 20, '#fff', 'center', '#223');
-    if (G.time % 1 < 0.7) text('タップ / スペースで謝罪する', cx, H - 78, 24, '#fff', 'center', '#b3122a');
-    if (G.best) text('最高誠意 ' + G.best.toLocaleString(), cx, H - 42, 17, '#333');
+    const bests = [G.best && '1人 ' + G.best.toLocaleString(), G.best2 && '2人 ' + G.best2.toLocaleString()].filter(Boolean);
+    if (bests.length) text('最高誠意  ' + bests.join(' / '), cx, H - 42, 16, '#333');
     text('© 2026 いちは', cx, H - 16, 13, '#333');
     return;
   }
@@ -439,17 +637,27 @@ function hud(groundY) {
 
   text(`第${G.stage + 1}謝罪 / ${STAGES.length}`, 16, 26, 18, '#fff', 'left', '#223');
   text('誠意 ' + G.score.toLocaleString(), W - 16, 26, 20, '#fff', 'right', '#223');
-  text('始末書 ' + '📄'.repeat(G.miss) + '・'.repeat(MAX_MISS - G.miss), 16, 54, 16, '#fff', 'left', '#223');
+  text('始末書 ' + '📄'.repeat(G.miss) + '・'.repeat(maxMiss() - G.miss), 16, 54, 16, '#fff', 'left', '#223');
 
+  if (type() === 'boss') {
+    const w = 190, x = W - 16 - w;
+    box(x, 46, w, 22, 11, '#333'); if (G.bossHp > 0) box(x, 46, Math.max(22, w * G.bossHp / BOSS_HP), 22, 11, '#ff6a5c');
+    box(x, 46, w, 22, 11, null, '#fff', 2); text('上司のメンツ ' + G.bossHp, x + w / 2, 58, 13, '#fff', 'center', '#223');
+  }
   if (G.state === 'intro') {
+    const tip = G.two
+      ? type() === 'boss' ? '自分に来た説教を、長押しではね返せ！' : 'どちらかが離すと、2人とも跳ぶ！'
+      : { partner: '取引先が回ったら、同じだけ長押し！', boss: '飛んでくる説教は、長押しではね返せ！' }[type()];
+    if (G.two) text('自分: 画面の左 / F　　取引先: 画面の右 / J', cx - 18, H - 32, 15, '#222', 'center', '#fff', W - 90);
+    if (tip) text(tip, cx, H - 90, 19, '#ffde3b', 'center', '#b3122a', W - 24);
     box(cx - 195, 86, 390, 100, 16, '#fffbe8', '#222');
-    text('今回の罪状', cx, 110, 16, '#b3122a');
+    text({ partner: '同時謝罪 with 取引先', boss: '最終決戦' }[type()] || (G.two ? '2人の罪状' : '今回の罪状'), cx, 110, 16, '#b3122a');
     text(STAGES[G.stage].crime, cx, 148, 27, '#222', 'center', null, 360);
     text('長押しで溜める(キレる直前ほど高く跳べる)', cx, H - 60, 18, '#222', 'center', '#fff', W - 24);
   }
   if (G.state === 'charge') {
     const w = 340, x = cx - w / 2, y = 105;
-    text('上司の怒り', cx, y - 18, 20, '#fff', 'center', '#b3122a');
+    text(type() === 'boss' ? '上司も溜めている' : '上司の怒り', cx, y - 18, 20, '#fff', 'center', '#b3122a');
     box(x, y, w, 34, 17, '#333');
     ctx.save(); ctx.beginPath(); ctx.roundRect(x, y, w, 34, 17); ctx.clip();
     ctx.fillStyle = `hsl(${55 - G.rage * 55},95%,52%)`; ctx.fillRect(x, y, w * G.rage, 34); ctx.restore();
@@ -459,22 +667,23 @@ function hud(groundY) {
   }
   if (G.state === 'air') {
     text(altText(G.v), cx, 92, 44, '#fff', 'center', '#223');
-    text(`${Math.floor(G.angle / 360)} 回転`, cx, 134, 24, '#ffde3b', 'center', '#223');
+    text(G.two ? `自分 ${Math.floor(G.angle / 360)} / 取引先 ${Math.floor(G.partner.angle / 360)} 回転` : `${Math.floor(G.angle / 360)} 回転`, cx, 134, 24, '#ffde3b', 'center', '#223');
     const p = Math.min(1, G.since / G.flight), w = 260, x = cx - w / 2, near = G.vy < 0 && G.flight - G.since < 0.9;
     box(x, H - 46, w, 14, 7, '#333', '#fff', 2); box(x, H - 46, Math.max(14, w * p), 14, 7, near ? '#ff4a3d' : '#6fdc7a');
-    text(near ? '姿勢を正せ！' : '長押しで回転 / 着地まで', cx, H - 68, near ? 26 : 17, '#fff', 'center', near ? '#b3122a' : '#223');
+    text(near ? '姿勢を正せ！' : { partner: G.two ? '2人同時に回ると高得点' : '取引先に合わせて長押し', boss: '説教は長押しではね返す' }[type()] || '長押しで回転 / 着地まで', cx, H - 68, near ? 26 : 17, '#fff', 'center', near ? '#b3122a' : '#223');
   }
   if (G.state === 'result') {
     const r = G.result;
     text(r.title, cx, 112, Math.min(58, 390 / r.title.length), r.ok ? '#ffde3b' : '#ff6a5c', 'center', '#223');
     if (r.ok) {
       box(cx - 180, 158, 360, 190, 16, '#fffbe8', '#222');
-      [['最高到達点  ' + altText(G.peak), r.h], [`回転  ${r.rot}回`, r.r], [`姿勢のズレ  ${r.diff.toFixed(1)}°`, r.a]].forEach(([a, b], i) => {
-        text(a, cx - 160, 184 + i * 28, 17, '#222', 'left'); text('+' + b, cx + 160, 184 + i * 28, 17, '#222', 'right');
+      r.rows.forEach(([a, b], i) => {
+        text(a, cx - 160, 184 + i * 28, 17, '#222', 'left'); text(b, cx + 160, 184 + i * 28, 17, '#222', 'right');
       });
-      text(`怒り ${Math.round(G.rage * 100)}% で跳んだ`, cx - 160, 268, 17, '#b3122a', 'left'); text('×' + r.mult.toFixed(2), cx + 160, 268, 17, '#b3122a', 'right');
+      text(r.bonus[0], cx - 160, 268, 17, '#b3122a', 'left'); text(r.bonus[1], cx + 160, 268, 17, '#b3122a', 'right');
       text('誠意 ' + r.total.toLocaleString(), cx, 316, 32, '#b3122a');
       text(r.note, cx, 380, 20, '#fff', 'center', '#223');
+      if (r.forgiven) text('完璧な着地！ 始末書 -1', cx, 414, 22, '#ffde3b', 'center', '#1f7d49');
     } else {
       text(r.note, cx, 170, 20, '#fff', 'center', '#223');
       text('始末書 +1', cx, 206, 24, '#ffde3b', 'center', '#223');
@@ -487,13 +696,14 @@ function ending() { ctx.fillStyle = 'rgba(10,12,30,.72)'; ctx.fillRect(0, 0, W, 
 // ===== 謝罪会見 =====
 const $ = id => document.getElementById(id);
 const pressEl = $('press');
-const RANKS = [[0, '謝罪見習い'], [4000, '平謝り係長'], [14000, '土下座課長'], [28000, '謝罪担当執行役員'], [45000, '人間国宝(土下座)'], [65000, '大気圏外名誉謝罪官']];
+const RANKS = [[0, '謝罪見習い'], [5000, '平謝り係長'], [18000, '土下座課長'], [40000, '謝罪担当執行役員'], [70000, '人間国宝(土下座)'], [95000, '大気圏外名誉謝罪官']];
 let cardBlob = null, cardUrl = '';
 function report() {
-  const clear = G.state === 'clear', kind = G.result.kind;
+  const clear = G.state === 'clear', kind = G.two && G.result.kind === 'ok' ? G.result.kind2 : G.result.kind;
   return {
     clear, rank: RANKS.filter(r => G.score >= r[0]).pop()[1],
-    head: `「${STAGES[G.stage].crime}」社員、${clear ? 'なぜか社長に就任' : '謝罪に失敗しクビ'}`,
+    head: `「${STAGES[G.stage].crime}」${G.two ? '2人' : '社員'}、${clear ? (G.two ? 'なぜかそろって社長に' : 'なぜか社長に就任') : G.two ? '連帯責任でそろってクビ' : '謝罪に失敗しクビ'}`,
+    duel: G.two ? (G.pts[0] === G.pts[1] ? '2人の誠意は互角' : `より謝ったのは${NAMES[G.pts[0] > G.pts[1] ? 0 : 1]}`) + ` (自分 ${Math.round(G.pts[0]).toLocaleString()} 対 取引先 ${Math.round(G.pts[1]).toLocaleString()})` : '',
     quote: clear ? '今後は、謝らせる側として精進します' : {
       boom: '謝る前に、上司が爆発しまして……', stuck: '姿勢に問題があり、刺さりました', plain: '回転が足りず、誠に遺憾です' }[kind],
   };
@@ -516,14 +726,16 @@ function drawCard(rep) {
       ctx.fillStyle = g; ctx.fillRect(x - q, y - q, q * 2, q * 2);
     }
     // 上司(隣で怒っている。社長になった場合は恐縮)
-    drawScaled(905, 455, 1.55, () => drawBoss(0, 0, rep.clear ? 0 : 0.9, false));
+    if (!rep.clear) drawScaled(905, 455, 1.55, () => drawBoss(0, 0, 0.9, false));
     // 机と、机の上で土下座する本人
     ctx.fillStyle = '#fff'; ctx.fillRect(210, 395, 800, 135); ctx.fillStyle = '#d5d9e2'; ctx.fillRect(210, 395, 800, 10);
     for (let x = 250; x < 1000; x += 60) limb([[x, 412], [x, 525]], '#eceff5', 4);
-    if (G.result.kind === 'stuck') drawScaled(470, 398, 2.1, () => {
-      limb([[-7, 0], [-9, -34], [-20, -66]], PANTS, 14); limb([[7, 0], [9, -34], [22, -62]], PANTS, 14); circle(-21, -72, 8, '#111'); circle(23, -68, 8, '#111');
-    }); else drawScaled(450, 343, 2.2, drawDogeza);
-    for (const [x, l] of [[610, -22], [645, -6], [680, 12], [715, 26]]) { limb([[x, 398], [x + l - 12, 352]], '#333', 5); circle(x + l - 14, 344, 11, '#222'); }
+    const seats = G.two ? [[335, 1.8, ME, G.result.kind], [570, 1.8, PARTNER, G.result.kind2]] : [[450, 2.2, ME, G.result.kind]];
+    for (const [x, k, L, kind] of seats) {
+      if (kind === 'stuck') drawScaled(x, 398, k, () => drawStuck(L)); else drawScaled(x, 398 - 25 * k, k, () => drawDogeza(L));
+    }
+    if (rep.clear) drawScaled(890, 343, 2.2, () => { ctx.scale(-1, 1); drawDogeza(BOSS); }); // 負けた上司も並んで土下座
+    for (const [x, l] of [[610, -22], [645, -6], [680, 12], [715, 26]].slice(G.two ? 2 : 0).map(([x, l]) => [x + (G.two ? 30 : 0), l])) { limb([[x, 398], [x + l - 12, 352]], '#333', 5); circle(x + l - 14, 344, 11, '#222'); }
     box(330, 425, 420, 66, 6, '#fffdf2', '#444', 3); text(rep.rank, 540, 459, 34, '#222', 'center', null, 395);
     // 本人のコメント
     box(265, 92, 560, 74, 20, '#fff', '#222', 4);
@@ -538,7 +750,7 @@ function drawCard(rep) {
     ctx.fillStyle = '#ffde3b'; ctx.fillRect(0, 530, 130, 84); text('速報', 65, 573, 42, '#b3122a');
     text(rep.head, 152, 573, 40, '#fff', 'left', null, 1030);
     ctx.fillStyle = '#14182c'; ctx.fillRect(0, 614, 1200, 61);
-    text('総誠意 ' + G.score.toLocaleString(), 30, 646, 32, '#ffde3b', 'left');
+    text((G.two ? '2人の誠意 ' : '総誠意 ') + G.score.toLocaleString(), 30, 646, 32, '#ffde3b', 'left');
     text('最高到達点 ' + altText(G.maxAlt), 1170, 646, 30, '#fff', 'right');
   } finally { ctx = mainCtx; W = keepW; H = keepH; resize(); }
   return c;
@@ -548,7 +760,7 @@ function holdPress() {
   const rep = report(), c = drawCard(rep);
   $('card').src = c.toDataURL('image/png');
   $('card').alt = '謝罪会見: ' + rep.head;
-  $('facts').textContent = rep.rank + ' / 総誠意 ' + G.score.toLocaleString() + (G.newBest ? '(自己ベスト更新！)' : '');
+  $('facts').textContent = rep.rank + ' / 総誠意 ' + G.score.toLocaleString() + (G.newBest ? '(自己ベスト更新！)' : '') + (rep.duel ? '\n' + rep.duel : '');
   $('toast').textContent = ''; $('toApp').hidden = true; cardBlob = null;
   // 共有ボタンを押した瞬間に使えるよう、先に画像を用意しておく
   c.toBlob(b => {
@@ -564,7 +776,7 @@ function gameUrl() {
 }
 function shareText() {
   const rep = report();
-  return `【謝罪会見】\n${rep.head}\n肩書き: ${rep.rank}\n総誠意 ${G.score.toLocaleString()} / 最高到達点 ${altText(G.maxAlt)}\n#謝罪ジャンプ土下座`;
+  return `【謝罪会見】\n${rep.head}\n肩書き: ${rep.rank}\n総誠意 ${G.score.toLocaleString()} / 最高到達点 ${altText(G.maxAlt)}${rep.duel ? '\n' + rep.duel : ''}\n#謝罪ジャンプ土下座`;
 }
 function withUrl() { return shareText() + (gameUrl() ? '\n' + gameUrl() : ''); }
 function isMobile() { return /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1); }
@@ -572,6 +784,8 @@ function toast(s) { $('toast').textContent = s; }
 function open_(url) { window.open(url, '_blank', 'noopener'); }
 function onTap(id, fn) { $(id).addEventListener('click', () => { if (G.since > 0.6) fn(); }); }
 
+$('one').addEventListener('click', () => { $('one').blur(); start(false); });
+$('two').addEventListener('click', () => { $('two').blur(); start(true); });
 onTap('toX', () => {
   open_('https://x.com/intent/post?text=' + encodeURIComponent(withUrl()));
   toast('画像も載せるときは「画像をコピー」か「画像を保存」から添付してください');
@@ -600,20 +814,33 @@ onTap('saveImg', () => {
 onTap('again', () => { $('again').blur(); go('title'); });
 
 // ===== 入力 =====
+// 1人: スペース/Enter  2人: 自分=F/スペース、取引先=J/Enter
+function keyWho(code) {
+  if (code === 'Space') return 0;
+  if (code === 'Enter') return G.two ? 1 : 0;
+  if (G.two && code === 'KeyF') return 0;
+  if (G.two && code === 'KeyJ') return 1;
+  return -1;
+}
 addEventListener('keydown', e => {
   if (e.target.closest && e.target.closest('button')) return; // ボタン操作はブラウザに任せる
   if (e.code === 'KeyM' && !e.repeat) toggleMute();
-  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); if (!e.repeat) press(); }
+  const who = keyWho(e.code);
+  if (who >= 0) { e.preventDefault(); if (!e.repeat) press(who); }
 });
-addEventListener('keyup', e => { if (e.code === 'Space' || e.code === 'Enter') release(); });
+addEventListener('keyup', e => { const who = keyWho(e.code); if (who >= 0) release(who); });
+const fingers = new Map(); // どの指がどちらの操作か
 cv.addEventListener('pointerdown', e => {
   const k = W / innerWidth;
   if (e.clientX * k > W - 56 && e.clientY * k > H - 56) { toggleMute(); return; }
-  press();
+  if (G.state === 'title') return; // タイトルは人数ボタンで始める
+  const who = G.two && e.clientX > innerWidth / 2 ? 1 : 0;
+  if (press(who)) fingers.set(e.pointerId, who);
 });
-addEventListener('pointerup', release);
-addEventListener('pointercancel', release);
-addEventListener('blur', release);
+function liftFinger(e) { if (fingers.has(e.pointerId)) { release(fingers.get(e.pointerId)); fingers.delete(e.pointerId); } }
+addEventListener('pointerup', liftFinger);
+addEventListener('pointercancel', liftFinger);
+addEventListener('blur', () => { fingers.clear(); release(0); release(1); });
 cv.addEventListener('contextmenu', e => e.preventDefault());
 
 let last = performance.now();
